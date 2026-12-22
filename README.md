@@ -112,8 +112,8 @@ Trace selects the hardware lane at build time. Both lanes use the same graph, su
 | NVIDIA CUDA   | Tiled crest and graph extraction, resident winding draws, GPU flattening, cuDNN m7, CUDA ink | GCC, NVIDIA driver, CUDA and cuDNN development files, NumPy, SciPy and Pillow. |
 
 ```sh
-git clone https://github.com/adambetka2/HerculeX.git
-cd HerculeX
+git clone https://github.com/adambetka2/herculex.git
+cd herculex
 ./run.sh setup
 ./run.sh unwrap --queue --curl SIGN SCROLL
 ./run.sh serve
@@ -199,10 +199,10 @@ HerculeX is released under the [MIT License](LICENSE). `./run.sh setup` runs `./
   author = {Betka, Adam},
   title  = {HerculeX: virtual unwrapping of Herculaneum scrolls from X-ray CT},
   year   = {2026},
-  url    = {https://github.com/adambetka2/HerculeX}
+  url    = {https://github.com/adambetka2/herculex}
 }
 ```
 
 ## Contact
 
-Email adambetka2@gmail.com, or open a [GitHub issue](https://github.com/adambetka2/HerculeX/issues).
+Email adambetka2@gmail.com, or open a [GitHub issue](https://github.com/adambetka2/herculex/issues).
