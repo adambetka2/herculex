@@ -100,7 +100,8 @@ static int lint_tidy(Arena *a) {
     flags[n++] = "-Iunroll/winding/threads_cuda";
 #endif
     const char *tidy = lint_tool(a, "clang-tidy");
-    char *args[160] = {(char *)tidy, "--quiet", "--header-filter=HerculeX/", "herculex.c", "--"};
+    char *args[160] = {
+        (char *)tidy, "--quiet", "--header-filter=[Hh]ercule[Xx]/", "herculex.c", "--"};
     memcpy(args + 5, flags, n * sizeof(*flags));
     int end = 5 + n;
 #ifdef __APPLE__
