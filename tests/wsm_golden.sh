@@ -226,6 +226,7 @@ with tempfile.TemporaryDirectory() as td:
         r_vals = np.hypot(px[valid] - 112.0, py[valid] - 112.0)
         wid = int(np.argmin(np.abs(float(np.median(r_vals)) - np.array(radii))))
         assert float(np.median(np.abs(r_vals - radii[wid]))) < 0.75, f"bad radius fit on wrap {wid}"
+        assert float(np.abs(r_vals - radii[wid]).max()) < 1.0, f"vertex off wrap {wid}"
         wrap_w[wid].append(float(np.median(phi[valid])) / (2.0 * math.pi))
         wrap_pieces[wid].add(pmeta["uuid"])
 
