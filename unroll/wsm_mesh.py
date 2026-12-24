@@ -673,8 +673,9 @@ def blend_component_pieces(comp, patches, adj, pw, axis):
             vj_f = vj.astype(np.float32)
             u_map, v_map = _refine_uv_warp(pj["pts"], vj_f, u0, v0_uv, cur_pts, cur_val)
             in_b = (u_map >= 0.0) & (u_map <= gh_j - 1.0001) & (v_map >= 0.0) & (v_map <= gw_j - 1.0001)
-            p_new = _bilinear_sample_2d(pj["pts"], u_map, v_map)
-            v_new = in_b & (_bilinear_sample_2d(vj_f, u_map, v_map) > 0.75)
+            v_share = _bilinear_sample_2d(vj_f, u_map, v_map)
+            p_new = _bilinear_sample_2d(pj["pts"], u_map, v_map) / np.maximum(v_share, 1e-3)[..., None]
+            v_new = in_b & (v_share > 0.75)
             w_new = _bilinear_sample_2d(pj["weight"], u_map, v_map)
 
             both = cur_val & v_new
