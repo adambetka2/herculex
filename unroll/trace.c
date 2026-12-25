@@ -273,8 +273,16 @@ static inline float surface_score_at(const uint8_t *su8, size_t idx) {
     return s < 0.02f ? 0.0f : s;
 }
 
+static inline float wave_gain(const int8_t *wave, int Y, int X, int z, int y, int x) {
+    if (!wave)
+        return 1.0f;
+    size_t rows = ((size_t)Y + 1) / 2, cols = ((size_t)X + 1) / 2;
+    int8_t turn = wave[((size_t)z / 2 * rows + (size_t)y / 2) * cols + (size_t)x / 2];
+    return fmaxf(0.15f, 0.85f + 0.25f * cosf(turn * (float)(M_PI / 127.0)));
+}
+
 static inline float sample_surface_trilinear(
-    const uint8_t *su8, int Z, int Y, int X, float z, float y, float x) {
+    const uint8_t *su8, const int8_t *wave, int Z, int Y, int X, float z, float y, float x) {
     if (z < 0.0f)
         z = 0.0f;
     else if (z > Z - 1.0001f)
@@ -291,14 +299,22 @@ static inline float sample_surface_trilinear(
     float fz = z - iz, fy = y - iy, fx = x - ix;
     int iz1 = iz + (iz + 1 < Z), iy1 = iy + (iy + 1 < Y), ix1 = ix + (ix + 1 < X);
     size_t pl = (size_t)Y * X;
-    float s000 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy * X + ix);
-    float s001 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy * X + ix1);
-    float s010 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy1 * X + ix);
-    float s011 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy1 * X + ix1);
-    float s100 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy * X + ix);
-    float s101 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy * X + ix1);
-    float s110 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy1 * X + ix);
-    float s111 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy1 * X + ix1);
+    float s000 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy * X + ix) *
+        wave_gain(wave, Y, X, iz, iy, ix);
+    float s001 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy * X + ix1) *
+        wave_gain(wave, Y, X, iz, iy, ix1);
+    float s010 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy1 * X + ix) *
+        wave_gain(wave, Y, X, iz, iy1, ix);
+    float s011 = surface_score_at(su8, (size_t)iz * pl + (size_t)iy1 * X + ix1) *
+        wave_gain(wave, Y, X, iz, iy1, ix1);
+    float s100 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy * X + ix) *
+        wave_gain(wave, Y, X, iz1, iy, ix);
+    float s101 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy * X + ix1) *
+        wave_gain(wave, Y, X, iz1, iy, ix1);
+    float s110 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy1 * X + ix) *
+        wave_gain(wave, Y, X, iz1, iy1, ix);
+    float s111 = surface_score_at(su8, (size_t)iz1 * pl + (size_t)iy1 * X + ix1) *
+        wave_gain(wave, Y, X, iz1, iy1, ix1);
     float c00 = s000 * (1.0f - fx) + s001 * fx;
     float c01 = s010 * (1.0f - fx) + s011 * fx;
     float c10 = s100 * (1.0f - fx) + s101 * fx;
@@ -736,6 +752,7 @@ typedef struct {
     int pz0, py0, px0;
     int cz0, cz1, cy0, cy1, cx0, cx1;
     const float *s_sm, *nx, *ny, *nz;
+    const int8_t *wave;
     float s_min, curv_min;
     CrestList *per_z;
 } CrestCtx;
@@ -794,6 +811,12 @@ static void extract_crest_job(void *arg, size_t idx) {
                 }
                 pts = grown;
             }
+            float turn = 0.0f;
+            if (c->wave) {
+                size_t rows = ((size_t)c->gY + 1) / 2, cols = ((size_t)c->gX + 1) / 2;
+                turn = c->wave[((size_t)gz / 2 * rows + (size_t)gy / 2) * cols + (size_t)gx / 2] *
+                    (float)(M_PI / 127.0);
+            }
             pts[cnt++] = (CrestPt){.x = (float)gx + delta * nxi,
                 .y = (float)gy + delta * nyi,
                 .z = (float)gz + delta * nzi,
@@ -801,8 +824,8 @@ static void extract_crest_job(void *arg, size_t idx) {
                 .ny = nyi,
                 .nz = nzi,
                 .score = v0,
-                .cos_w = 1.0f,
-                .sin_w = 0.0f,
+                .cos_w = cosf(turn),
+                .sin_w = sinf(turn),
                 .spacing = 12.0f};
         }
     }
@@ -1465,8 +1488,8 @@ static void lock_row_job(void *arg, size_t r_idx) {
         float sbuf[35];
         for (int k = 0; k < npts; k++) {
             double t = (k - half - pad) * dt;
-            sbuf[k] = sample_surface_trilinear(lc->su8, lc->Z, lc->Y, lc->X, (float)(pz + t * nz),
-                (float)(py + t * ny), (float)(px + t * nx));
+            sbuf[k] = sample_surface_trilinear(lc->su8, NULL, lc->Z, lc->Y, lc->X,
+                (float)(pz + t * nz), (float)(py + t * ny), (float)(px + t * nx));
         }
         float best_val = -1e9f, best_raw = 0.0f;
         double best_t = 0.0;
@@ -2257,6 +2280,7 @@ typedef struct {
     const Surfel *surfels;
     const int32_t *cell_first;
     const uint8_t *su8;
+    const int8_t *wave;
     int64_t X, Y, Z, GX, GY, GZ;
     int64_t box[6];
     int stride;
@@ -2276,6 +2300,7 @@ static void direct_edge_worker(void *ctx, size_t cz_sz) {
     const Surfel *surfels = j->surfels;
     const int32_t *cell_first = j->cell_first;
     const uint8_t *su8 = j->su8;
+    const int8_t *wave = j->wave;
     int64_t X = j->X, Y = j->Y, Z = j->Z, GX = j->GX, GY = j->GY, GZ = j->GZ;
     int stride = j->stride;
     float max_dt = j->max_dt, max_dn = j->max_dn;
@@ -2323,19 +2348,21 @@ static void direct_edge_worker(void *ctx, size_t cz_sz) {
                                 float mx = 0.5f * (su->x + sv->x) - j->box[4];
                                 float my = 0.5f * (su->y + sv->y) - j->box[2];
                                 float mz = 0.5f * (su->z + sv->z) - j->box[0];
-                                float s0 = sample_surface_trilinear(su8, Z, Y, X, mz, my, mx);
-                                float sp0 = sample_surface_trilinear(su8, Z, Y, X, mz + 0.75f * naz,
-                                    my + 0.75f * nay, mx + 0.75f * nax);
-                                float sm0 = sample_surface_trilinear(su8, Z, Y, X, mz - 0.75f * naz,
-                                    my - 0.75f * nay, mx - 0.75f * nax);
+                                float s0 = sample_surface_trilinear(su8, wave, Z, Y, X, mz, my, mx);
+                                float sp0 = sample_surface_trilinear(su8, wave, Z, Y, X,
+                                    mz + 0.75f * naz, my + 0.75f * nay, mx + 0.75f * nax);
+                                float sm0 = sample_surface_trilinear(su8, wave, Z, Y, X,
+                                    mz - 0.75f * naz, my - 0.75f * nay, mx - 0.75f * nax);
                                 float smid = fmaxf(s0, fmaxf(sp0, sm0));
                                 if (smid < 0.12f)
                                     continue;
-                                float sp = sample_surface_trilinear(su8, Z, Y, X, mz + 2.2f * naz,
-                                    my + 2.2f * nay, mx + 2.2f * nax);
-                                float sm = sample_surface_trilinear(su8, Z, Y, X, mz - 2.2f * naz,
-                                    my - 2.2f * nay, mx - 2.2f * nax);
+                                float sp = sample_surface_trilinear(su8, wave, Z, Y, X,
+                                    mz + 2.2f * naz, my + 2.2f * nay, mx + 2.2f * nax);
+                                float sm = sample_surface_trilinear(su8, wave, Z, Y, X,
+                                    mz - 2.2f * naz, my - 2.2f * nay, mx - 2.2f * nax);
                                 if (smid < 0.72f * fmaxf(sp, sm))
+                                    continue;
+                                if (wave && su->cos_w * sv->cos_w + su->sin_w * sv->sin_w < 0.0f)
                                     continue;
                                 float w = sqrtf(fmaxf(0.0f, fminf(su->score, sv->score) * smid)) *
                                     ca * expf(-0.5f * (dn / 1.2f) * (dn / 1.2f));
@@ -2636,6 +2663,9 @@ static int usage(void) {
           "  --consolidate VOX        second stitch reach (default 84)\n"
           "  --min-nodes N            smallest piece in surfels (default 48)\n"
           "Winding solve\n"
+          "  --wave PATH              lap wave of the box at half size (int8, z y x, 254 = one lap "
+          "outward,\n"
+          "                           0 = on a sheet), or a folder of UNIT.npy; traces on the CPU\n"
           "  --anchor PATH            tie the unit to a saved unit graph, or to every overlapping "
           "graph in a folder\n"
           "  --anchor-weight W        weight per matched anchor surfel (default 20)\n"
@@ -2682,7 +2712,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     g_skip_cost = .35;
     const char *field_dir = NULL, *surface_path = NULL, *axis_path = NULL, *out_dir = NULL;
     const char *save_graph_dir = NULL;
-    const char *anchor_dir = NULL;
+    const char *anchor_dir = NULL, *wave_path = NULL;
     double anchor_weight = 20.0;
     const char *sample = "unknown", *scan = "unknown";
     int64_t box[6] = {0, 0, 0, 0, 0, 0};
@@ -2744,6 +2774,8 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
             min_votes = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--anchor") && i + 1 < argc)
             anchor_dir = argv[++i];
+        else if (!strcmp(argv[i], "--wave") && i + 1 < argc)
+            wave_path = argv[++i];
         else if (!strcmp(argv[i], "--anchor-weight") && i + 1 < argc)
             anchor_weight = atof(argv[++i]);
         else if (!strcmp(argv[i], "--skip-cost") && i + 1 < argc)
@@ -2783,6 +2815,8 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     }
     if (stride <= 0 || tile_z < stride || tile_yx < stride || tile_z > 512 || tile_yx > 1024)
         return usage();
+    if (wave_path)
+        graph_wanted = cuda_crest_wanted = 0;
     if (source &&
         (field_dir || surface_path || !skip_emit || !cuda_crest_wanted || !graph_wanted ||
             stride < 1 || tile_pad < 2 * stride + 4))
@@ -2832,6 +2866,23 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     int Z = (int)surf_npy.shape[0], Y = (int)surf_npy.shape[1], X = (int)surf_npy.shape[2];
     size_t vox = (size_t)Z * Y * X;
     const uint8_t *su8 = surf_npy.data;
+    NpyArray wave_npy = {0};
+    if (wave_path) {
+        struct stat st;
+        if (!stat(wave_path, &st) && S_ISDIR(st.st_mode)) {
+            snprintf(pathbuf, sizeof(pathbuf), "%s/unit_z%05lld_%05lld.npy", wave_path,
+                (long long)box[0], (long long)box[1]);
+            wave_path = pathbuf;
+        }
+        if (map_npy(wave_path, &wave_npy) || wave_npy.ndim != 3 || wave_npy.dtype != 'i' ||
+            wave_npy.itemsize != 1 || wave_npy.shape[0] != (Z + 1) / 2 ||
+            wave_npy.shape[1] != (Y + 1) / 2 || wave_npy.shape[2] != (X + 1) / 2) {
+            fprintf(stderr, "trace: expected int8 %dx%dx%d wave in %s\n", (Z + 1) / 2, (Y + 1) / 2,
+                (X + 1) / 2, wave_path);
+            return 1;
+        }
+    }
+    const int8_t *wave = wave_npy.data;
     printf("trace v6: mapped %dx%dx%d (%.1fM vox) (%.2fs)\n", Z, Y, X, vox / 1e6, clock_sec() - t0);
     fflush(stdout);
 
@@ -3020,7 +3071,8 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
                         size_t gbase = gz + (size_t)(py0 + y) * X + px0;
                         float *dst = s_raw + (size_t)z * tpl + (size_t)y * tX;
                         for (int x = 0; x < tX; x++)
-                            dst[x] = surface_score_at(su8, gbase + x);
+                            dst[x] = surface_score_at(su8, gbase + x) *
+                                wave_gain(wave, Y, X, pz0 + z, py0 + y, px0 + x);
                     }
                 }
                 blur3d(s_raw, s_sm, tmp, tZ, tY, tX, 0.85f);
@@ -3095,6 +3147,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
                     .nx = tnx,
                     .ny = tny,
                     .nz = tnz,
+                    .wave = wave,
                     .s_min = (float)s_min,
                     .curv_min = (float)curv_min,
                     .per_z = per_z};
@@ -3287,6 +3340,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     DirectEdgeJob dej = {.surfels = surfels,
         .cell_first = cell_first,
         .su8 = su8,
+        .wave = wave,
         .X = X,
         .Y = Y,
         .Z = Z,
@@ -3334,6 +3388,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         .adj_to = adj_to,
         .adj_eid = adj_eid,
         .cell_first = cell_first,
+        .pi8 = wave,
         .vox = vox,
         .nsurf = nsurf,
         .nedges = nedges,
@@ -3509,16 +3564,18 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     int64_t ray_pairs = 0;
     for (int64_t a = 0; a < rcnt;) {
         int64_t b = a;
-        double dsum = 0;
+        double dsum = 0, laps = 0;
         while (b < rcnt && rays[b].lower == rays[a].lower && rays[b].upper == rays[a].upper) {
             dsum += rays[b].dist;
+            laps += rays[b].dw_phase;
             b++;
         }
         int64_t cnt = b - a;
         if (cnt >= 2) {
             int32_t pa = rays[a].lower, pb = rays[a].upper;
             double dmean = dsum / cnt;
-            int32_t off = curl * seam_turns(patch_theta[pa], patch_theta[pb]) + 1;
+            int32_t step = laps > 1.55 * cnt ? (int32_t)lrint(fmin(4.0, laps / cnt)) : 1;
+            int32_t off = curl * seam_turns(patch_theta[pa], patch_theta[pb]) + step;
             double w_down = 4.5 * (double)cnt;
             double skip_ratio = dmean > 1.65 * med_gap ? 0.12 : g_skip_cost;
             double w_up = skip_ratio * w_down;
@@ -4236,6 +4293,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     free(snodes);
     free(surfels);
     unmap_npy(&surf_npy);
+    unmap_npy(&wave_npy);
     free(axis);
     return 0;
 }

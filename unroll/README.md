@@ -69,7 +69,7 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `page` | Compose tiles, publish viewer page, add start-page card. | `RUNS/root/website/`, `RUNS/faces/` | 5 min |
 | `all` / `queue` | Run or queue all stages (`--from STAGE`, `--rotate180`). | `WORK` and `RUNS` | — |
 
-`unroll-trace`, `unroll-stitch`, and `unroll-layout` rebuild when their sources change. `unroll-trace --field DIR` accepts external `surface.npy` predictions. GPU flattening, texture interpolation, and changes to inference precision or tile placement have quantitative comparison tests. [Apple and CUDA backends](GPU_PIPELINE.md)
+`unroll-trace`, `unroll-stitch`, and `unroll-layout` rebuild when their sources change. `unroll-trace --field DIR` accepts external `surface.npy` predictions. `--wave PATH` (m7 mode, off by default) adds a lap wave to the winding solve. GPU flattening, texture interpolation, and changes to inference precision or tile placement have quantitative comparison tests. [Apple and CUDA backends](GPU_PIPELINE.md)
 
 ## Settings
 
@@ -96,6 +96,17 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `STITCH_TIMES` / `STITCH_CHECK` / `STITCH_DUMP` | off | Per-stage timing, CPU/CUDA parity checksums, or piece/seam diagnostics. |
 
 Common tunable flags: `stitch --bridge N` (default `3` grid cells = 24 voxels), `stitch --neighbours W` (default `4` with `--neighbours-trust`), and `layout --joint-contacts N --joint-radius R` (default `10` contacts within `48` voxels; `20`/`20` lowers p90 joint residual from 1.05 mm to 0.44 mm on PHerc1545 with fewer joined groups).
+
+## Lap wave (optional, m7 mode)
+
+`unroll-trace --wave PATH` reads how far each point lies between two laps and uses it to keep links on one lap and to count laps across gaps in the surface prediction. `PATH` is an `int8` array (`z, y, x`) that covers the unit's box at half size (sizes rounded up): `254` steps are one lap, values grow away from the umbilicus, and `0` is on a sheet. It can also be a folder with one `UNIT.npy` per unit, named as in `units_plan.json`. Without the option the graph is byte-identical to earlier versions.
+
+```sh
+UNROLL_SET=wave UNROLL_TRACE_ARGS="--wave DIR" ./run.sh unroll --mode m7 SCROLL SCAN trace
+UNROLL_SET=wave UNROLL_RUNS=RUNS_WAVE ./run.sh unroll --mode m7 SCROLL SCAN stitch
+```
+
+Crests, edges and rays then run on the CPU (the min-cut stays on the device), and published m7 is read through files. A changed wave file does not invalidate finished units, so use a new `UNROLL_SET` for each set of waves.
 
 ## Hardware lanes
 
