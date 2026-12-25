@@ -160,7 +160,7 @@ trace() {
     esac
     if [ "$io" = auto ] && [ "$predictor" = m7 ] && [ "${UNROLL_M7_SOURCE:-published}" = published ] && [ "$lane" = cuda ] && [ -f "$producer" ] && [ -f runtime/bin/libunroll-stream.so ] && [ "${UNROLL_ANCHOR:-0}" = 0 ]; then
         case " ${UNROLL_TRACE_ARGS:-} " in
-            *" --no-device "* | *" --no-cuda "* | *" --no-cuda-graph "* | *" --no-cuda-crest "* | *" --tile-"* | *" --stride "*) io="file" ;;
+            *" --no-device "* | *" --no-cuda "* | *" --no-cuda-graph "* | *" --no-cuda-crest "* | *" --wave "* | *" --tile-"* | *" --stride "*) io="file" ;;
             *) io=stream ;;
         esac
     fi
