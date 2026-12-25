@@ -8,6 +8,7 @@ These modules download data over HTTP into brick stores and mirrors.
 | `fetch_atlas.c` | Fetches every scroll at about 75 µm per voxel, into one folder per scroll under `OUT`. |
 | `fetch_fragment.c` | Fetches a fragment's surface volume and its infrared truth images. |
 | `mirror.c` | Mirrors published products into `published/open_data/` and `published/dl_ash2txt/`, packed losslessly. |
+| `compact_scans.py` | Serves scans published only as compact Zarr 3 in the plain layout, see [scans](../README.md). |
 
 ## Commands
 

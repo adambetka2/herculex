@@ -6,6 +6,7 @@ case "${1:-}" in
         printf '%s\n' 'Usage: ./run.sh setup [native|lint|spots]' \
             '       ./run.sh unwrap [--mode wsm|m7] [--queue] [--from STAGE] [--rotate180] SCROLL[:SCAN] ...' \
             '       ./run.sh unroll [--mode wsm|m7] SCROLL SCAN STAGE [ARGS]' \
+            '       ./run.sh compact-scans [--list] [--refresh] [COMMAND ...]' \
             '       ./run.sh MODULE [ARGS]' \
             '       ./run.sh list' '       ./run.sh board --help' \
             '       ./run.sh check [cpu|all|lint]' '       ./run.sh paths [data|library|outputs]' \
@@ -314,6 +315,10 @@ if [ "$1" = weights ] && { [ "${2:-}" = fetch ] || [ "${2:-}" = import ]; } && [
 fi
 if [ "$1" = unwrap ] || [ "$1" = unroll ]; then
     exec unroll/unwrap.sh "$@"
+fi
+if [ "$1" = compact-scans ]; then
+    shift
+    exec python3 -I scans/transfer/compact_scans.py "$@"
 fi
 case "$1" in
     catalog | paths | curl | umbilicus | board | check | sample | fetch | ink | \
