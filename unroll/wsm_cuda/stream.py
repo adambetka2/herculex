@@ -287,7 +287,13 @@ def _pad8(arr):
 
 
 def run(args):
+    small = os.getenv("UNROLL_WSM_SMALL") == "1"
+    full = os.getenv("UNROLL_WSM_FP32") == "1"
+    if small:
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
+    import wsm_small
+    import wsm_smallest
     from wsm_model import load_wsm
     from wsm_weights import library_root, resolve_weights
 
@@ -319,7 +325,8 @@ def run(args):
             mask_path,
             args.work / "axis.json",
         ],
-        ["wsm-direct-mesh", ct_src, weights.name, TILE, STEP, cfg, units],
+        ["wsm-direct-mesh", ct_src, weights.name, TILE, STEP, cfg, units]
+        + (["float32"] if full else []),
     )
     pending = []
     for unit in chosen:
@@ -345,9 +352,15 @@ def run(args):
 
     axis = load_axis(args.work / "axis.json")
     batch_sz = max(1, min(3, int(os.getenv("UNROLL_WSM_BATCH", "1"))))
-    amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+    amp_dtype = torch.bfloat16 if bf16 else torch.float16
     torch.backends.cudnn.benchmark = False
+    free = torch.cuda.mem_get_info()[0] / 2**30
     model = load_wsm(weights, device="cuda", fetch=False)
+    if small:
+        fitting = wsm_smallest if free < 6 else wsm_small
+        fitting.use(model)
+        print(f"wsm: {free:.1f} GiB of card memory free, using {fitting.__name__}", flush=True)
 
     scan = CT(ctlib, ct_src, 16)
     pool = ThreadPoolExecutor(max_workers=1)
@@ -410,8 +423,13 @@ def run(args):
                         if not valid:
                             continue
                         inp = host.to("cuda", non_blocking=True)
-                        with torch.autocast("cuda", dtype=amp_dtype):
+                        with torch.autocast("cuda", dtype=amp_dtype, enabled=not full):
                             enc = model.encode_cube(inp)
+                            if small and not torch.isfinite(enc["band_p"]).all():
+                                raise RuntimeError(
+                                    "this card's half precision gives broken numbers: "
+                                    "set UNROLL_WSM_FP32=1"
+                                )
                             for j, key in enumerate(valid):
                                 tz = key[0][1] - key[0][0]
                                 ty = key[1][1] - key[1][0]

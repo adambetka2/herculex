@@ -80,6 +80,8 @@ Run a slab stage with `./run.sh unroll --mode m7 SCROLL SCAN STAGE [ARGS]`. The 
 | `UNROLL_INK` | `reader-v3` | Ink model for `read` and `page` (see `./run.sh models`). |
 | `HERCULEX_BRICKS` | `RUNS/bricks` | Put temporary level-0 CT stores on a drive with room for the current and next bands. |
 | `UNROLL_MODE` | `wsm` | Select `wsm` or `m7`. The command-line selector takes precedence. |
+| `UNROLL_WSM_SMALL` | `0` | Set to `1` to run `wsm` on cards with 6 or 8 GB. The free card memory decides between `wsm_small.py` and `wsm_smallest.py`. |
+| `UNROLL_WSM_FP32` | `0` | Set to `1` to run `wsm` in full precision, for cards whose half precision gives broken numbers. |
 | `UNROLL_M7_SOURCE` | `published` | Select `ct` to run native m7. Its graphs and runs use the `m7-ct` suffix. |
 | `UNROLL_TRACE_IO` | `auto` | CUDA accepts `stream` or `file` for published m7. Apple prefetches sparse slabs and reuses the previous slab's overlapping Zarr chunks. |
 | `UNROLL_LAYOUT` | `native` | Select `python` for the reference strip layout. |
@@ -132,6 +134,7 @@ Common tunable flags: `stitch --bridge N` (default `3` grid cells = 24 voxels), 
 | `stitch.c`, `stitch_apple/`, `stitch_cuda/` | Inter-slab matching, winding reconciliation and surface emission. |
 | `m7_apple/`, `m7_cuda/` | Native m7 inference backends. |
 | `wsm_weights.py`, `wsm_model.py`, `wsm_mesh.py`, `wsm_cuda/` | WSM checkpoint export, pure-PyTorch model, direct UV mesh stitcher, and CUDA mesh streamer. |
+| `wsm_small.py`, `wsm_smallest.py` | The WSM model in less card memory, with the same output. |
 | `winding/` | Shared winding solver, flattening, umbilicus, and scroll axis. |
 | `build.sh` | Builds the native executables, CT reader and CUDA streaming library. |
 | `config.py`, `plan.py`, `fetch.py`, `units.py` | Scan config, papyrus mask/unit planning, S3 slab fetch, and local trace loop. |

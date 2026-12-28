@@ -192,7 +192,7 @@ native_build() {
         fi
         flags=('-DLANE_READER="ink/model/reader_cuda/reader.c"')
         link=(-L"${CUDA_HOME:-/usr/local/cuda}/lib64" -L"${CUDA_HOME:-/usr/local/cuda}/lib64/stubs"
-            -lcuda -lnvrtc -lcudart -lcublas -lcudnn
+            -lnvrtc -lcudart -lcublas -lcudnn
             -lstdc++ -lpthread -lm '-Wl,--gc-sections,-s')
     fi
     if [ "$entry" != herculex.c ]; then

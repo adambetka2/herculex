@@ -224,8 +224,11 @@ class _Block(nn.Module):
         self.skip = nn.Conv3d(ci, co, 1, bias=False) if ci != co else nn.Identity()
 
     def forward(self, x):
-        y = F.silu(self.norm_first(self.first(x)))
-        return F.silu(self.norm_second(self.second(y)) + self.skip(x))
+        y = F.silu(self.norm_first(self.first(x)), inplace=True)
+        y = self.second(y)
+        y = self.norm_second(y)
+        y += self.skip(x)
+        return F.silu(y, inplace=True)
 
 
 def _reduce(ci, co):
@@ -303,16 +306,18 @@ class AtlasWindingModel(nn.Module):
         tokens = self.token_refine(tokens)
         d = self.atlas.decoder
         y = d.bottom(d.tokens(tokens))
-        y = d.block2(torch.cat((d.up2(y), d.skip2(skips[2])), 1))
-        y = d.block1(torch.cat((d.up1(y), d.skip1(skips[1])), 1))
-        y = d.block0(torch.cat((d.up0(y), d.skip0(skips[0]), x.to(y.dtype)), 1))
+        y = d.block2(torch.cat((d.up2(y), d.skip2(skips.pop())), 1))
+        y = d.block1(torch.cat((d.up1(y), d.skip1(skips.pop())), 1))
+        y = d.block0(torch.cat((d.up0(y), d.skip0(skips.pop()), x.to(y.dtype)), 1))
         feat = d.refine(y)
+        del y
         band = d.band(feat).float()
         normal = F.normalize(d.normal(feat).float(), dim=1, eps=1e-6)
         ctx = F.interpolate(
             self.token_ctx(tokens), size=x.shape[2:], mode="trilinear", align_corners=False
         )
         fused = torch.cat((feat, ctx.to(feat.dtype)), dim=1)
+        del ctx
         embedding = F.normalize(self.embed_head(fused).float(), dim=1, eps=1e-6)
         phase = self.phase_head(fused).float()
         return {
