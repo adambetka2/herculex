@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -54,14 +55,8 @@ def _clean_key(k):
 def extract_wsm_state(src):
     import torch
 
-    path = os.fspath(src)
-    try:
-        ck = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-    except RuntimeError as exc:
-        msg = str(exc)
-        if "mmap can only be used" not in msg and "_use_new_zipfile_serialization" not in msg:
-            raise
-        ck = torch.load(path, map_location="cpu", weights_only=True, mmap=False)
+    mapped = zipfile.is_zipfile(src)
+    ck = torch.load(os.fspath(src), map_location="cpu", weights_only=True, mmap=mapped)
     if isinstance(ck, dict) and ("model" in ck or "ema" in ck):
         merged = {}
         for part in ("model", "ema"):
