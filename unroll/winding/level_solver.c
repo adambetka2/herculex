@@ -584,9 +584,18 @@ static int graph_open(Graph *g, const Shape *s, int32_t *cap) {
     return -1;
 }
 
+#include "level_turns.h"
+
 int64_t hx_level_minimize(int64_t count, int64_t terms, const int32_t *p, const int32_t *q,
     const int32_t *k, const int32_t *up, const int32_t *dn, int32_t *x, int32_t first_step,
     int64_t *log) {
+    if (!getenv("HX_TURNS_OLD")) {
+        int64_t made = hx_turns_minimize(count, terms, p, q, k, up, dn, x, first_step, log);
+        if (made > 0)
+            return made;
+        if (made < -1)
+            fprintf(stderr, "turns: a check failed, solving the slow way\n");
+    }
     Shape s;
     if (shape_open(&s, count, terms, p, q, NULL, NULL))
         return -1;
