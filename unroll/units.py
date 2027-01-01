@@ -188,6 +188,9 @@ def run(names):
                 graph.mkdir(parents=True, exist_ok=True)
                 dest.mkdir(parents=True, exist_ok=True)
                 (dest / "record.json").unlink(missing_ok=True)
+                for extra in ("surfel_patch.bin", "open_turns.bin"):
+                    if (stage / extra).is_file():
+                        (stage / extra).replace(graph / extra)
                 (stage / "surfels.bin").replace(graph / "surfels.bin")
                 (stage / "record.json").replace(dest / "record.json")
                 print(f"DONE {name}", flush=True)

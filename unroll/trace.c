@@ -39,6 +39,9 @@ void hx_centre_at(const HxAxisKnot *knots, int64_t count, double z, double *x, d
 int64_t hx_level_minimize(int64_t count, int64_t terms, const int32_t *p, const int32_t *q,
     const int32_t *k, const int32_t *up, const int32_t *down, int32_t *x, int32_t first_step,
     int64_t *log);
+int64_t hx_level_open_turns(int64_t count, int64_t terms, const int32_t *p, const int32_t *q,
+    const int32_t *k, const int32_t *up, const int32_t *dn, const int32_t *x, int64_t patch_count,
+    const int32_t *patch_size, int32_t main_anchor, int32_t *lo, int32_t *hi);
 #include "winding/level_device.h"
 void hx_level_flatten(const SheetNode *nodes, const int32_t *order, const int64_t *piece_first,
     int32_t pieces, const int32_t *ea, const int32_t *eb, const int64_t *edge_first, int32_t *local,
@@ -3781,6 +3784,38 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     }
     free(mcands);
     free(votes);
+    int32_t *open_lo = NULL;
+    int32_t *open_hi = NULL;
+    if (save_graph_dir && npatches > 0) {
+        size_t sn = (size_t)(nsolve ? nsolve : 1);
+        open_lo = malloc(sn * sizeof(int32_t));
+        open_hi = malloc(sn * sizeof(int32_t));
+        if (!open_lo || !open_hi) {
+            free(open_lo);
+            free(open_hi);
+            fprintf(stderr, "trace: out of memory for open turn bounds\n");
+            return 1;
+        }
+        if (npatches > 1 || mterms == 0) {
+            int32_t main_anchor = anchor.grounds > 0 ? npatches + anchor.main_ground : -1;
+            int64_t open_patch_count = hx_level_open_turns(nsolve, mterms, tp, tq, tk, tup, tdn, pw,
+                npatches, patch_size, main_anchor, open_lo, open_hi);
+            if (open_patch_count < 0) {
+                free(open_lo);
+                free(open_hi);
+                fprintf(stderr, "trace: open turn certification failed\n");
+                return 1;
+            }
+            printf("trace: certified open turns %lld/%d patches (%.2fs)\n",
+                (long long)open_patch_count, npatches, clock_sec() - t0);
+        } else {
+            open_lo[0] = INT32_MIN;
+            open_hi[0] = INT32_MAX;
+            printf("trace: uncertified open turns 1/1 patches (single-patch anchor) (%.2fs)\n",
+                clock_sec() - t0);
+        }
+        fflush(stdout);
+    }
     free(tp);
     free(tq);
     free(tk);
@@ -4080,12 +4115,71 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     }
     if (save_graph_dir) {
         make_dirs(save_graph_dir);
-        snprintf(pathbuf, sizeof(pathbuf), "%s/surfels.bin", save_graph_dir);
         char temporary[sizeof(pathbuf) + 32];
+        int32_t *pre_patch = malloc((size_t)(nsurf ? nsurf : 1) * sizeof(int32_t));
+        if (!pre_patch) {
+            free(open_lo);
+            free(open_hi);
+            return 1;
+        }
+        for (int64_t i = 0; i < nsurf; i++) {
+            pre_patch[i] = surfels[i].patch;
+        }
+        snprintf(pathbuf, sizeof(pathbuf), "%s/surfel_patch.bin", save_graph_dir);
+        snprintf(temporary, sizeof(temporary), "%s.%ld.part", pathbuf, (long)getpid());
+        FILE *pf = fopen(temporary, "wb");
+        if (!pf) {
+            free(pre_patch);
+            free(open_lo);
+            free(open_hi);
+            return 1;
+        }
+        int pok = !nsurf || fwrite(pre_patch, sizeof(int32_t), (size_t)nsurf, pf) == (size_t)nsurf;
+        free(pre_patch);
+        if (fclose(pf) || !pok || rename(temporary, pathbuf)) {
+            unlink(temporary);
+            free(open_lo);
+            free(open_hi);
+            return 1;
+        }
+        int32_t *open_pairs =
+            malloc((size_t)(npatches ? (size_t)npatches * 2 : 1) * sizeof(int32_t));
+        if (!open_pairs) {
+            free(open_lo);
+            free(open_hi);
+            return 1;
+        }
+        for (int32_t i = 0; i < npatches; i++) {
+            size_t idx = (size_t)i * 2;
+            open_pairs[idx] = open_lo[i];
+            open_pairs[idx + 1] = open_hi[i];
+        }
+        snprintf(pathbuf, sizeof(pathbuf), "%s/open_turns.bin", save_graph_dir);
+        snprintf(temporary, sizeof(temporary), "%s.%ld.part", pathbuf, (long)getpid());
+        FILE *of = fopen(temporary, "wb");
+        if (!of) {
+            free(open_pairs);
+            free(open_lo);
+            free(open_hi);
+            return 1;
+        }
+        int ook = !npatches ||
+            fwrite(open_pairs, sizeof(int32_t), (size_t)npatches * 2, of) == (size_t)npatches * 2;
+        free(open_pairs);
+        if (fclose(of) || !ook || rename(temporary, pathbuf)) {
+            unlink(temporary);
+            free(open_lo);
+            free(open_hi);
+            return 1;
+        }
+        snprintf(pathbuf, sizeof(pathbuf), "%s/surfels.bin", save_graph_dir);
         snprintf(temporary, sizeof(temporary), "%s.%ld.part", pathbuf, (long)getpid());
         FILE *sf = fopen(temporary, "wb");
-        if (!sf)
+        if (!sf) {
+            free(open_lo);
+            free(open_hi);
             return 1;
+        }
         {
             for (int64_t i = 0; i < nsurf; i++)
                 surfels[i].patch = patch_wcomp[surfels[i].patch];
@@ -4095,6 +4189,8 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
                 fwrite(surfel_piece, sizeof(int32_t), (size_t)nsurf, sf) == (size_t)nsurf;
             if (fclose(sf) || !ok || rename(temporary, pathbuf)) {
                 unlink(temporary);
+                free(open_lo);
+                free(open_hi);
                 return 1;
             }
             printf("trace: saved graph %s (%lld surfels, %d pieces) (%.2fs)\n", pathbuf,
@@ -4103,6 +4199,8 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         }
     }
     stage_done("pieces_and_graph");
+    free(open_lo);
+    free(open_hi);
     free(patch_wcomp);
 
     free(surfel_piece);

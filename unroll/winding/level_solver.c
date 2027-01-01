@@ -1301,3 +1301,494 @@ int64_t hx_level_votes(int64_t count, int64_t terms, const int32_t *p, const int
     log[0] = w.cuts;
     return w.failed;
 }
+
+#define OPEN_INF (INT64_MAX / 4)
+
+typedef struct {
+    int32_t *node, *pos;
+    int64_t *dist;
+    int32_t size;
+} OpenHeap;
+
+static void ot_swap(OpenHeap *h, int32_t a, int32_t b) {
+    int32_t na = h->node[a];
+    int32_t nb = h->node[b];
+    h->node[a] = nb;
+    h->node[b] = na;
+    h->pos[nb] = a;
+    h->pos[na] = b;
+}
+
+static void ot_sift_up(OpenHeap *h, int32_t idx) {
+    while (idx > 0) {
+        int32_t parent = (idx - 1) / 2;
+        if (h->dist[h->node[parent]] <= h->dist[h->node[idx]]) {
+            break;
+        }
+        ot_swap(h, idx, parent);
+        idx = parent;
+    }
+}
+
+static void ot_sift_down(OpenHeap *h, int32_t idx) {
+    for (;;) {
+        int32_t left = idx * 2 + 1;
+        int32_t right = left + 1;
+        int32_t best = idx;
+        if (left < h->size && h->dist[h->node[left]] < h->dist[h->node[best]]) {
+            best = left;
+        }
+        if (right < h->size && h->dist[h->node[right]] < h->dist[h->node[best]]) {
+            best = right;
+        }
+        if (best == idx) {
+            break;
+        }
+        ot_swap(h, idx, best);
+        idx = best;
+    }
+}
+
+static void ot_push_or_dec(OpenHeap *h, int32_t v, int64_t nd) {
+    if (nd >= h->dist[v]) {
+        return;
+    }
+    h->dist[v] = nd;
+    if (h->pos[v] < 0) {
+        int32_t idx = h->size++;
+        h->node[idx] = v;
+        h->pos[v] = idx;
+        ot_sift_up(h, idx);
+    } else {
+        ot_sift_up(h, h->pos[v]);
+    }
+}
+
+static int32_t ot_pop(OpenHeap *h) {
+    int32_t top = h->node[0];
+    h->pos[top] = -1;
+    h->size--;
+    if (h->size > 0) {
+        h->node[0] = h->node[h->size];
+        h->pos[h->node[0]] = 0;
+        ot_sift_down(h, 0);
+    }
+    return top;
+}
+
+static int ot_tarjan(int32_t n, const int32_t *first, const int32_t *head, const int64_t *w,
+    int32_t *scc, int32_t *out_nscc) {
+    size_t sz = (size_t)(n ? n : 1);
+    int32_t *disc = malloc(sz * sizeof(*disc));
+    int32_t *low = malloc(sz * sizeof(*low));
+    int32_t *tstack = malloc(sz * sizeof(*tstack));
+    int32_t *cnode = malloc(sz * sizeof(*cnode));
+    int32_t *cedge = malloc(sz * sizeof(*cedge));
+    uint8_t *on_stack = calloc(sz, sizeof(*on_stack));
+    if (!disc || !low || !tstack || !cnode || !cedge || !on_stack) {
+        free(disc);
+        free(low);
+        free(tstack);
+        free(cnode);
+        free(cedge);
+        free(on_stack);
+        return -1;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        disc[i] = -1;
+    }
+    int32_t timer = 0, nscc = 0;
+    for (int32_t start = 0; start < n; start++) {
+        if (disc[start] >= 0) {
+            continue;
+        }
+        int32_t t_top = 0, c_top = 0;
+        disc[start] = low[start] = timer++;
+        tstack[t_top++] = start;
+        on_stack[start] = 1;
+        cnode[c_top] = start;
+        cedge[c_top] = first[start];
+        c_top++;
+        while (c_top > 0) {
+            int32_t u = cnode[c_top - 1];
+            int32_t e = cedge[c_top - 1];
+            int pushed = 0;
+            while (e < first[u + 1]) {
+                int64_t we = w[e];
+                int32_t v = head[e];
+                e++;
+                if (we != 0) {
+                    continue;
+                }
+                if (disc[v] < 0) {
+                    cedge[c_top - 1] = e;
+                    disc[v] = low[v] = timer++;
+                    tstack[t_top++] = v;
+                    on_stack[v] = 1;
+                    cnode[c_top] = v;
+                    cedge[c_top] = first[v];
+                    c_top++;
+                    pushed = 1;
+                    break;
+                }
+                if (on_stack[v] && disc[v] < low[u]) {
+                    low[u] = disc[v];
+                }
+            }
+            if (pushed) {
+                continue;
+            }
+            if (low[u] == disc[u]) {
+                for (;;) {
+                    int32_t z = tstack[--t_top];
+                    on_stack[z] = 0;
+                    scc[z] = nscc;
+                    if (z == u) {
+                        break;
+                    }
+                }
+                nscc++;
+            }
+            c_top--;
+            if (c_top > 0) {
+                int32_t parent = cnode[c_top - 1];
+                if (low[u] < low[parent]) {
+                    low[parent] = low[u];
+                }
+            }
+        }
+    }
+    free(disc);
+    free(low);
+    free(tstack);
+    free(cnode);
+    free(cedge);
+    free(on_stack);
+    *out_nscc = nscc;
+    return 0;
+}
+
+static void ot_dijkstra(int32_t nscc, const int32_t *scc_first, const int32_t *scc_order,
+    const int32_t *scc, const int32_t *first, const int32_t *head, const int64_t *w,
+    const uint8_t *is_root, int64_t *dist, OpenHeap *heap) {
+    heap->dist = dist;
+    heap->size = 0;
+    for (int32_t s = 0; s < nscc; s++) {
+        dist[s] = OPEN_INF;
+        heap->pos[s] = -1;
+    }
+    for (int32_t s = 0; s < nscc; s++) {
+        if (is_root[s]) {
+            ot_push_or_dec(heap, s, 0);
+        }
+    }
+    while (heap->size > 0) {
+        int32_t s = ot_pop(heap);
+        int64_t d = dist[s];
+        for (int32_t idx = scc_first[s]; idx < scc_first[s + 1]; idx++) {
+            int32_t u = scc_order[idx];
+            for (int32_t e = first[u]; e < first[u + 1]; e++) {
+                int32_t t = scc[head[e]];
+                if (t == s || w[e] >= OPEN_INF - d) {
+                    continue;
+                }
+                ot_push_or_dec(heap, t, d + w[e]);
+            }
+        }
+    }
+}
+
+static int ot_better_root(int32_t candidate, int32_t current, int32_t patch_count,
+    const int32_t *patch_size, int32_t main_anchor) {
+    if (current < 0 || candidate == main_anchor) {
+        return 1;
+    }
+    if (current == main_anchor) {
+        return 0;
+    }
+    int c_anchor = candidate >= patch_count;
+    int r_anchor = current >= patch_count;
+    if (c_anchor != r_anchor) {
+        return c_anchor;
+    }
+    if (c_anchor) {
+        return candidate < current;
+    }
+    int32_t cs = patch_size ? patch_size[candidate] : 0;
+    int32_t rs = patch_size ? patch_size[current] : 0;
+    if (cs != rs) {
+        return cs > rs;
+    }
+    return candidate < current;
+}
+
+int64_t hx_level_open_turns(int64_t count, int64_t terms, const int32_t *p, const int32_t *q,
+    const int32_t *k, const int32_t *up, const int32_t *dn, const int32_t *x, int64_t patch_count,
+    const int32_t *patch_size, int32_t main_anchor, int32_t *lo, int32_t *hi) {
+    if (count < 0 || count >= INT32_MAX || terms < 0 || terms > INT32_MAX / 2 || patch_count < 0 ||
+        patch_count > count || main_anchor < -1 || main_anchor >= count) {
+        return -1;
+    }
+    if (count == 0) {
+        return 0;
+    }
+    if (!x || !lo || !hi || (terms > 0 && (!p || !q || !k || !up || !dn))) {
+        return -1;
+    }
+    for (int64_t t = 0; t < terms; t++) {
+        if (up[t] < 0 || dn[t] < 0 || (int64_t)up[t] + dn[t] > INT32_MAX) {
+            return -1;
+        }
+    }
+    Shape s;
+    if (shape_open(&s, count, terms, p, q, NULL, NULL)) {
+        return -1;
+    }
+    Graph solve, *g = &solve;
+    if (graph_open(g, &s, NULL)) {
+        shape_close(&s);
+        return -1;
+    }
+    int32_t n = (int32_t)count;
+    size_t vn = (size_t)n;
+    int32_t *fwd_first = NULL, *fwd_head = NULL, *fwd_cur = NULL;
+    int32_t *rev_first = NULL, *rev_head = NULL, *rev_cur = NULL;
+    int64_t *fwd_w = NULL, *rev_w = NULL;
+    int32_t *parent = NULL, *comp_root = NULL, *scc = NULL;
+    int32_t *scc_first = NULL, *scc_cur = NULL, *scc_order = NULL;
+    uint8_t *is_root = NULL;
+    int64_t *dist_fwd = NULL, *dist_rev = NULL;
+    int32_t *heap_node = NULL, *heap_pos = NULL;
+    int64_t result = -1;
+
+    for (int32_t i = 0; i < n; i++) {
+        g->terminal[i] = 0;
+    }
+    for (int64_t t = 0; t < terms; t++) {
+        int32_t a = forward_arc(g, s.forward, (int32_t)t, p[t]);
+        int32_t b = g->arcs[a].sister;
+        int64_t r = (int64_t)x[q[t]] - x[p[t]] - k[t];
+        int64_t phi = r > 0 ? up[t] : r < 0 ? -(int64_t)dn[t] : 0;
+        g->terminal[p[t]] += phi;
+        g->terminal[q[t]] -= phi;
+        g->cap[a] = r == 0 ? dn[t] : 0;
+        g->cap[b] = r == 0 ? up[t] : 0;
+    }
+    int64_t offered = 0;
+    for (int32_t i = 0; i < n; i++) {
+        if (g->terminal[i] > 0) {
+            offered += g->terminal[i];
+        }
+    }
+    maxflow(g, offered);
+    if (offered - g->flow != 0) {
+        goto finish;
+    }
+    memset(g->terminal, 0, vn * sizeof(*g->terminal));
+    for (int64_t t = 0; t < terms; t++) {
+        int32_t a = forward_arc(g, s.forward, (int32_t)t, p[t]);
+        int32_t b = g->arcs[a].sister;
+        int64_t r = (int64_t)x[q[t]] - x[p[t]] - k[t];
+        if (r == 0 &&
+            (g->cap[a] < 0 || g->cap[b] < 0 ||
+                (int64_t)g->cap[a] + g->cap[b] != (int64_t)up[t] + dn[t])) {
+            goto finish;
+        }
+        int64_t phi = r > 0 ? up[t] : r < 0 ? -(int64_t)dn[t] : (int64_t)g->cap[a] - dn[t];
+        g->terminal[p[t]] += phi;
+        g->terminal[q[t]] -= phi;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        if (g->terminal[i] != 0) {
+            goto finish;
+        }
+    }
+
+    fwd_first = calloc(vn + 1, sizeof(*fwd_first));
+    rev_first = calloc(vn + 1, sizeof(*rev_first));
+    parent = malloc(vn * sizeof(*parent));
+    comp_root = malloc(vn * sizeof(*comp_root));
+    if (!fwd_first || !rev_first || !parent || !comp_root) {
+        goto finish;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        parent[i] = i;
+        comp_root[i] = -1;
+    }
+    for (int64_t t = 0; t < terms; t++) {
+        int32_t pt = p[t], qt = q[t];
+        if (pt == qt || (int64_t)up[t] + dn[t] == 0) {
+            continue;
+        }
+        int32_t rp = find(parent, pt), rq = find(parent, qt);
+        if (rp != rq) {
+            parent[rp] = rq;
+        }
+        int64_t r = (int64_t)x[qt] - x[pt] - k[t];
+        if (r > 0) {
+            fwd_first[qt + 1]++;
+            rev_first[pt + 1]++;
+        } else if (r < 0) {
+            fwd_first[pt + 1]++;
+            rev_first[qt + 1]++;
+        } else {
+            int32_t a = forward_arc(g, s.forward, (int32_t)t, pt);
+            int32_t b = g->arcs[a].sister;
+            if (g->cap[b] > 0) {
+                fwd_first[pt + 1]++;
+                rev_first[qt + 1]++;
+            }
+            if (g->cap[a] > 0) {
+                fwd_first[qt + 1]++;
+                rev_first[pt + 1]++;
+            }
+        }
+    }
+    for (int32_t i = 0; i < n; i++) {
+        int32_t c = find(parent, i);
+        if (ot_better_root(i, comp_root[c], (int32_t)patch_count, patch_size, main_anchor)) {
+            comp_root[c] = i;
+        }
+        fwd_first[i + 1] += fwd_first[i];
+        rev_first[i + 1] += rev_first[i];
+    }
+    size_t em = (size_t)(fwd_first[n] ? fwd_first[n] : 1);
+    fwd_head = malloc(em * sizeof(*fwd_head));
+    fwd_w = malloc(em * sizeof(*fwd_w));
+    rev_head = malloc(em * sizeof(*rev_head));
+    rev_w = malloc(em * sizeof(*rev_w));
+    fwd_cur = malloc(vn * sizeof(*fwd_cur));
+    rev_cur = malloc(vn * sizeof(*rev_cur));
+    if (!fwd_head || !fwd_w || !rev_head || !rev_w || !fwd_cur || !rev_cur) {
+        goto finish;
+    }
+    memcpy(fwd_cur, fwd_first, vn * sizeof(*fwd_cur));
+    memcpy(rev_cur, rev_first, vn * sizeof(*rev_cur));
+    for (int64_t t = 0; t < terms; t++) {
+        int32_t pt = p[t], qt = q[t];
+        if (pt == qt || (int64_t)up[t] + dn[t] == 0) {
+            continue;
+        }
+        int64_t r = (int64_t)x[qt] - x[pt] - k[t];
+        if (r > 0) {
+            int32_t fe = fwd_cur[qt]++, re = rev_cur[pt]++;
+            fwd_head[fe] = pt;
+            fwd_w[fe] = r;
+            rev_head[re] = qt;
+            rev_w[re] = r;
+        } else if (r < 0) {
+            int32_t fe = fwd_cur[pt]++, re = rev_cur[qt]++;
+            fwd_head[fe] = qt;
+            fwd_w[fe] = -r;
+            rev_head[re] = pt;
+            rev_w[re] = -r;
+        } else {
+            int32_t a = forward_arc(g, s.forward, (int32_t)t, pt);
+            int32_t b = g->arcs[a].sister;
+            if (g->cap[b] > 0) {
+                int32_t fe = fwd_cur[pt]++, re = rev_cur[qt]++;
+                fwd_head[fe] = qt;
+                fwd_w[fe] = 0;
+                rev_head[re] = pt;
+                rev_w[re] = 0;
+            }
+            if (g->cap[a] > 0) {
+                int32_t fe = fwd_cur[qt]++, re = rev_cur[pt]++;
+                fwd_head[fe] = pt;
+                fwd_w[fe] = 0;
+                rev_head[re] = qt;
+                rev_w[re] = 0;
+            }
+        }
+    }
+    free(fwd_cur);
+    fwd_cur = NULL;
+    free(rev_cur);
+    rev_cur = NULL;
+
+    scc = malloc(vn * sizeof(*scc));
+    if (!scc) {
+        goto finish;
+    }
+    int32_t nscc = 0;
+    if (ot_tarjan(n, fwd_first, fwd_head, fwd_w, scc, &nscc)) {
+        goto finish;
+    }
+    size_t sn = (size_t)(nscc ? nscc : 1);
+    scc_first = calloc(sn + 1, sizeof(*scc_first));
+    scc_cur = malloc(sn * sizeof(*scc_cur));
+    scc_order = malloc(vn * sizeof(*scc_order));
+    is_root = calloc(sn, sizeof(*is_root));
+    dist_fwd = malloc(sn * sizeof(*dist_fwd));
+    dist_rev = malloc(sn * sizeof(*dist_rev));
+    heap_node = malloc(sn * sizeof(*heap_node));
+    heap_pos = malloc(sn * sizeof(*heap_pos));
+    if (!scc_first || !scc_cur || !scc_order || !is_root || !dist_fwd || !dist_rev || !heap_node ||
+        !heap_pos) {
+        goto finish;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        scc_first[scc[i] + 1]++;
+    }
+    for (int32_t i = 0; i < nscc; i++) {
+        scc_first[i + 1] += scc_first[i];
+    }
+    memcpy(scc_cur, scc_first, sn * sizeof(*scc_cur));
+    for (int32_t i = 0; i < n; i++) {
+        scc_order[scc_cur[scc[i]]++] = i;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        if (parent[i] == i && comp_root[i] >= 0) {
+            is_root[scc[comp_root[i]]] = 1;
+        }
+    }
+    OpenHeap heap = {.node = heap_node, .pos = heap_pos};
+    ot_dijkstra(
+        nscc, scc_first, scc_order, scc, fwd_first, fwd_head, fwd_w, is_root, dist_fwd, &heap);
+    ot_dijkstra(
+        nscc, scc_first, scc_order, scc, rev_first, rev_head, rev_w, is_root, dist_rev, &heap);
+
+    int64_t open_patches = 0;
+    for (int32_t i = 0; i < n; i++) {
+        int64_t df = dist_fwd[scc[i]];
+        int64_t dr = dist_rev[scc[i]];
+        int64_t hi_val = df >= OPEN_INF ? INT32_MAX : (int64_t)x[i] + df;
+        int64_t lo_val = dr >= OPEN_INF ? INT32_MIN : (int64_t)x[i] - dr;
+        if (hi_val > INT32_MAX) {
+            hi_val = INT32_MAX;
+        }
+        if (lo_val < INT32_MIN) {
+            lo_val = INT32_MIN;
+        }
+        lo[i] = (int32_t)lo_val;
+        hi[i] = (int32_t)hi_val;
+        if (i < patch_count && lo[i] < hi[i]) {
+            open_patches++;
+        }
+    }
+    result = open_patches;
+
+finish:
+    free(heap_pos);
+    free(heap_node);
+    free(dist_rev);
+    free(dist_fwd);
+    free(is_root);
+    free(scc_order);
+    free(scc_cur);
+    free(scc_first);
+    free(scc);
+    free(rev_cur);
+    free(fwd_cur);
+    free(rev_w);
+    free(rev_head);
+    free(fwd_w);
+    free(fwd_head);
+    free(comp_root);
+    free(parent);
+    free(rev_first);
+    free(fwd_first);
+    graph_close(g);
+    shape_close(&s);
+    return result;
+}
