@@ -9,6 +9,7 @@ HX_RAY_FN int ray_clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? h
 HX_RAY_FN int ray_seam(double a, double b) { return -(int)lrint((b - a) / (2.0 * M_PI)); }
 HX_RAY_FN int hx_gap_at(const HxRayGrid *g, int u, double bridge_reach, SEdge *out) {
     int count = 0;
+    double unit = g->unit;
     const Surfel *surfels = g->surfels;
     const int32_t *cell_first = g->cell_first;
     const int64_t *box = g->box;
@@ -65,12 +66,13 @@ HX_RAY_FN int hx_gap_at(const HxRayGrid *g, int u, double bridge_reach, SEdge *o
         int hit_v = -1;
         float hit_d = 1e9f;
         for (double dist = 2.0; dist <= bridge_reach && hit_v < 0; dist += 2.0) {
-            px += 2.0 * tx;
-            py += 2.0 * ty;
-            pz += 2.0 * tz;
-            if (px < 2 || px >= X - 2 || py < 2 || py >= Y - 2 || pz < 2 || pz >= Z - 2)
+            px += 2.0 * unit * tx;
+            py += 2.0 * unit * ty;
+            pz += 2.0 * unit * tz;
+            if (px < 2 * unit || px >= X - 2 * unit || py < 2 * unit || py >= Y - 2 * unit ||
+                pz < 2 * unit || pz >= Z - 2 * unit)
                 break;
-            if (dist < 0.9 * stride)
+            if (dist * unit < 0.9 * stride)
                 continue;
             int cz = ray_clamp((int)(pz / stride), 0, GZ - 1);
             int cy = ray_clamp((int)(py / stride), 0, GY - 1);
@@ -87,7 +89,7 @@ HX_RAY_FN int hx_gap_at(const HxRayGrid *g, int u, double bridge_reach, SEdge *o
                        dz = (sv->z - box[0]) - pz;
                 double dn = fabs(dx * sv->nx + dy * sv->ny + dz * sv->nz);
                 double dd = sqrt(dx * dx + dy * dy + dz * dz);
-                if (dn < 2.0 && dd < 0.85 * stride && (float)dd < hit_d) {
+                if (dn < 2.0 * unit && dd < 0.85 * stride && (float)dd < hit_d) {
                     hit_d = (float)dd;
                     hit_v = v;
                 }
@@ -104,6 +106,7 @@ HX_RAY_FN int hx_gap_at(const HxRayGrid *g, int u, double bridge_reach, SEdge *o
 }
 HX_RAY_FN int hx_normal_at(const HxRayGrid *g, int u, RayObs *out, PairI32 *pairs, int *count) {
     *count = 0;
+    double unit = g->unit;
     const Surfel *surfels = g->surfels;
     const int32_t *cell_first = g->cell_first;
     const int64_t *box = g->box;
@@ -115,8 +118,9 @@ HX_RAY_FN int hx_normal_at(const HxRayGrid *g, int u, RayObs *out, PairI32 *pair
     float hit_t = 0.0f;
     int32_t last_mp = -1;
     for (double t = 2.5; t <= 44.0; t += 1.0) {
-        double qx = px + t * rx, qy = py + t * ry, qz = pz + t * rz;
-        if (qx < 1 || qx >= X - 1 || qy < 1 || qy >= Y - 1 || qz < 1 || qz >= Z - 1)
+        double qx = px + t * unit * rx, qy = py + t * unit * ry, qz = pz + t * unit * rz;
+        if (qx < unit || qx >= X - unit || qy < unit || qy >= Y - unit || qz < unit ||
+            qz >= Z - unit)
             break;
         int cz = ray_clamp((int)(qz / stride), 0, GZ - 1);
         int cy = ray_clamp((int)(qy / stride), 0, GY - 1);
@@ -130,15 +134,15 @@ HX_RAY_FN int hx_normal_at(const HxRayGrid *g, int u, RayObs *out, PairI32 *pair
                 continue;
             double dx = sv->x - su->x, dy = sv->y - su->y, dz = sv->z - su->z;
             double proj = dx * rx + dy * ry + dz * rz;
-            if (proj < 2.2 || proj > 44.0)
+            if (proj < 2.2 * unit || proj > 44.0 * unit)
                 continue;
             double lat2 = dx * dx + dy * dy + dz * dz - proj * proj;
             if (lat2 <= (0.75 * stride) * (0.75 * stride)) {
-                if (hit_v < 0 && proj <= 44.0) {
+                if (hit_v < 0 && proj <= 44.0 * unit) {
                     hit_v = v;
                     hit_t = (float)proj;
                 }
-                if (proj <= 28.0 && sv->patch != last_mp) {
+                if (proj <= 28.0 * unit && sv->patch != last_mp) {
                     last_mp = sv->patch;
                     pairs[(*count)++] = (PairI32){su->patch, sv->patch};
                     pairs[(*count)++] = (PairI32){sv->patch, su->patch};
@@ -155,6 +159,8 @@ HX_RAY_FN int hx_normal_at(const HxRayGrid *g, int u, RayObs *out, PairI32 *pair
 }
 HX_RAY_FN int hx_stitch_at(const HxRayGrid *g, const HxStitchSweep *s, int u, StitchLink *out) {
     int count = 0;
+    double unit = g->unit;
+    float unitf = (float)unit;
     const Surfel *surfels = g->surfels;
     const int32_t *cell_first = g->cell_first;
     const int64_t *box = g->box;
@@ -218,7 +224,8 @@ HX_RAY_FN int hx_stitch_at(const HxRayGrid *g, const HxStitchSweep *s, int u, St
             double qx = (su->x - box[4]) + dist * tx;
             double qy = (su->y - box[2]) + dist * ty;
             double qz = (su->z - box[0]) + dist * tz;
-            if (qx < 1 || qx >= X - 1 || qy < 1 || qy >= Y - 1 || qz < 1 || qz >= Z - 1)
+            if (qx < unit || qx >= X - unit || qy < unit || qy >= Y - unit || qz < unit ||
+                qz >= Z - unit)
                 break;
             for (int ns = -1; ns <= 1; ns++) {
                 double sx = qx + ns * 0.55 * stride * su->nx;
@@ -254,19 +261,19 @@ HX_RAY_FN int hx_stitch_at(const HxRayGrid *g, const HxStitchSweep *s, int u, St
                     float dn_u = fabsf(vx * su->nx + vy * su->ny + vz * su->nz);
                     float dn_v = fabsf(vx * sv->nx + vy * sv->ny + vz * sv->nz);
                     if (dn_arc > cur_max_dn_arc || dn_u > cur_max_dn_uv || dn_v > cur_max_dn_uv ||
-                        dn_arc > 0.08f * d3 + 0.8f)
+                        dn_arc > 0.08f * d3 + 0.8f * unitf)
                         continue;
                     int blocked = 0;
                     double phase_acc = 0.0;
                     double prev_phi = pi8 ? atan2(su->sin_w, su->cos_w) : 0.0;
-                    int nsteps = (int)(d3 / 3.0f);
+                    int nsteps = (int)(d3 / (3.0f * unitf));
                     for (int stp = 1; stp < nsteps && !blocked; stp++) {
                         double f = (double)stp / (double)nsteps;
                         double mx = (su->x - box[4]) + f * vx;
                         double my = (su->y - box[2]) + f * vy;
                         double mz = (su->z - box[0]) + f * vz;
-                        if (mx < 1 || mx >= X - 1 || my < 1 || my >= Y - 1 || mz < 1 ||
-                            mz >= Z - 1) {
+                        if (mx < unit || mx >= X - unit || my < unit || my >= Y - unit ||
+                            mz < unit || mz >= Z - unit) {
                             blocked = 1;
                             break;
                         }
@@ -300,7 +307,7 @@ HX_RAY_FN int hx_stitch_at(const HxRayGrid *g, const HxStitchSweep *s, int u, St
                             double dnw = fabs(dxw * sw->nx + dyw * sw->ny + dzw * sw->nz);
                             double d2w = dxw * dxw + dyw * dyw + dzw * dzw;
                             double dtw2 = d2w - dnw * dnw;
-                            if (dnw < 2.5 && dtw2 < (0.85 * stride) * (0.85 * stride)) {
+                            if (dnw < 2.5 * unit && dtw2 < (0.85 * stride) * (0.85 * stride)) {
                                 blocked = 1;
                                 break;
                             }
@@ -312,7 +319,7 @@ HX_RAY_FN int hx_stitch_at(const HxRayGrid *g, const HxStitchSweep *s, int u, St
                         continue;
                     best_v = v;
                     best_d = d3;
-                    best_al = ca * (1.0f - dn_arc / 3.5f);
+                    best_al = ca * (1.0f - dn_arc / (3.5f * unitf));
                 }
             }
         }
@@ -334,6 +341,7 @@ HX_RAY_FN int hx_stitch_at(const HxRayGrid *g, const HxStitchSweep *s, int u, St
 }
 HX_RAY_FN int hx_y_at(const HxRayGrid *g, SEdge *edges, int u) {
     int y_cuts = 0, stride = g->stride;
+    float unitf = (float)g->unit;
     const Surfel *surfels = g->surfels;
     const int64_t *adj_off = g->adj_off;
     const int32_t *adj_to = g->adj_to, *adj_eid = g->adj_eid;
@@ -349,7 +357,7 @@ HX_RAY_FN int hx_y_at(const HxRayGrid *g, SEdge *edges, int u) {
             const Surfel *s2 = &surfels[adj_to[j]];
             float dx = s2->x - s1->x, dy = s2->y - s1->y, dz = s2->z - s1->z;
             float dn = fabsf(dx * su->nx + dy * su->ny + dz * su->nz);
-            if (dn <= 2.5f)
+            if (dn <= 2.5f * unitf)
                 continue;
             float dt = sqrtf(fmaxf(0.0f, dx * dx + dy * dy + dz * dz - dn * dn));
             if (dt < 1.15f * stride) {
@@ -365,6 +373,7 @@ HX_RAY_FN int hx_y_at(const HxRayGrid *g, SEdge *edges, int u) {
 }
 HX_RAY_FN void hx_grow_at(const HxRayGrid *g, Surfel *surfels, int seed, int pid, float max_patch_r,
     int *queue, int *cell_stamp, const int *cell_key) {
+    float unitf = (float)g->unit;
     const SEdge *edges = g->edges;
     const int64_t *adj_off = g->adj_off;
     const int32_t *adj_to = g->adj_to, *adj_eid = g->adj_eid;
@@ -389,7 +398,7 @@ HX_RAY_FN void hx_grow_at(const HxRayGrid *g, Surfel *surfels, int seed, int pid
             if (dx * dx + dy * dy + dz * dz > max_patch_r * max_patch_r)
                 continue;
             float dn_seed = fabsf(dx * snx0 + dy * sny0 + dz * snz0);
-            if (dn_seed > 2.8f)
+            if (dn_seed > 2.8f * unitf)
                 continue;
             float ca_seed = surfels[v].nx * snx0 + surfels[v].ny * sny0 + surfels[v].nz * snz0;
             if (ca_seed < 0.90f)

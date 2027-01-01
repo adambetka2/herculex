@@ -39,7 +39,8 @@ int main(void) {
         .GZ = 1,
         .X = 24,
         .Y = 8,
-        .Z = 8};
+        .Z = 8,
+        .unit = 1.0};
     for (int i = 0; i < 3; i++)
         s[i] = (Surfel){.x = 4 + 8 * i, .y = 4, .z = 4, .nx = 1, .patch = i, .score = 1, .cell = i};
     RayObs ray;

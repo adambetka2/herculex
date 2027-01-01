@@ -27,6 +27,7 @@ typedef struct {
     int64_t nsurf, nedges, box[6];
     int X, Y, Z, GX, GY, GZ, stride, curl;
     size_t vox;
+    double unit;
 } HxRayGrid;
 typedef struct {
     const int32_t *patch_root, *patch_wc, *root_sz;
