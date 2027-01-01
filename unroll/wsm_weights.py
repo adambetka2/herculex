@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -54,7 +55,8 @@ def _clean_key(k):
 def extract_wsm_state(src):
     import torch
 
-    ck = torch.load(src, map_location="cpu", weights_only=False)
+    mapped = zipfile.is_zipfile(src)
+    ck = torch.load(os.fspath(src), map_location="cpu", weights_only=True, mmap=mapped)
     if isinstance(ck, dict) and ("model" in ck or "ema" in ck):
         merged = {}
         for part in ("model", "ema"):
