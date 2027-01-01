@@ -22,6 +22,7 @@ Shared exact integer winding solver, isometric sheet flattening, scroll axis, an
 | File | Role |
 | --- | --- |
 | `level_solver.c`, `level_device.h`, `threads_cuda/flow.cu` | Exact integer L1 winding solver (CPU and CUDA). |
+| `level_turns.h`, `level_turns_engine.h` | The CPU solve with one flow kept through every cut: same turns, less work. Switches: `HX_TURNS_OLD`, `HX_TURNS_SHRINK`, `HX_TURNS_PLAIN`, `HX_TURNS_RELOOK`, `HX_TURNS_THREADS`, `HX_TURNS_TIMES`. |
 | `sheet_flattening.c` | Isometric flattening, hole bridging, and mesh centering. |
 | `umbilicus.c`, `scroll_axis.c`, `level.h` | Umbilicus resolution, hand-set curl, and scroll-center evaluation. |
 | `threads_apple/parallel_blocks.h`, `threads_cuda/parallel_blocks.h` | Lane-native parallel loops (`dispatch_apply` on Apple, OpenMP on CUDA). |

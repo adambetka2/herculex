@@ -96,7 +96,8 @@ build() {
     for bin in "${targets[@]}"; do
         newer=""
         if [ -x "$bin" ]; then
-            newer=$(find "$here" base.h runner/compiler_cuda/targets.sh unroll/winding/level_device.h unroll/winding/level_solver.c unroll/winding/sheet_flattening.c \
+            newer=$(find "$here" base.h runner/compiler_cuda/targets.sh unroll/winding/level_device.h unroll/winding/level_solver.c \
+                unroll/winding/level_turns.h unroll/winding/level_turns_engine.h unroll/winding/sheet_flattening.c \
                 unroll/winding/scroll_axis.c unroll/winding/threads_apple unroll/winding/threads_cuda \
                 \( -name '*.c' -o -name '*.h' -o -name '*.cu' -o -name '*.metal' -o -name '*.m' -o -name build.sh -o -name targets.sh \) -newer "$bin" -type f -print -quit)
         fi

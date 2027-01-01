@@ -3,6 +3,7 @@
 #include "trace_backend.h"
 #include "trace_mutex.h"
 #include "ray_math.h"
+#include "psort.h"
 #ifdef HX_TRACE_DEVICE
 #include "crest_backend.h"
 #endif
@@ -341,11 +342,23 @@ static void blur_axis_job(void *arg, size_t idx) {
         for (int y = 0; y < Y; y++) {
             const float *src = c->in + ((size_t)z * Y + y) * X;
             float *dst = c->out + ((size_t)z * Y + y) * X;
-            for (int x = 0; x < X; x++) {
+            int lo = r < X ? r : X, hi = X - r > lo ? X - r : lo;
+            for (int x = 0; x < X; x = x + 1 == lo ? hi : x + 1) {
+                if (lo == 0)
+                    break;
                 float s = 0.0f;
                 for (int d = -r; d <= r; d++)
                     s += k[d + r] * src[clampi(x + d, 0, X - 1)];
                 dst[x] = s;
+            }
+            if (hi > lo) {
+                memset(dst + lo, 0, (size_t)(hi - lo) * sizeof(float));
+                for (int d = -r; d <= r; d++) {
+                    float w = k[d + r];
+                    const float *from = src + d;
+                    for (int x = lo; x < hi; x++)
+                        dst[x] += w * from[x];
+                }
             }
         }
     } else if (c->axis == 1) {
@@ -522,6 +535,9 @@ typedef struct {
     float *s_crest;
     const HxAxisKnot *axis;
     int64_t axis_count;
+    float s_min;
+    unsigned char *want;
+    int ylo, yhi, xlo, xhi, zlo, zhi;
 } HalfTensorCtx;
 
 static void half_tensor_accum_job(void *arg, size_t idx) {
@@ -589,6 +605,8 @@ static void half_tensor_eig_job(void *arg, size_t idx) {
         double ry = (double)(c->y0 + 2 * hy) + 0.5 - cy;
         for (int hx = 0; hx < hX; hx++) {
             size_t hi = (size_t)hz * hplane + (size_t)hy * hX + hx;
+            if (!c->want[hi])
+                continue;
             float n[3];
             jacobi3_top(c->hj[0][hi], c->hj[1][hi], c->hj[2][hi], c->hj[3][hi], c->hj[4][hi],
                 c->hj[5][hi], n);
@@ -605,13 +623,11 @@ static void half_tensor_eig_job(void *arg, size_t idx) {
     }
 }
 
-static void half_tensor_upsample_job(void *arg, size_t idx) {
+static void half_tensor_value_job(void *arg, size_t idx) {
     HalfTensorCtx *c = arg;
     int z = (int)idx, Y = c->Y, X = c->X, hZ = c->hZ, hY = c->hY, hX = c->hX;
     size_t plane = (size_t)Y * X;
     size_t hplane = (size_t)hY * hX;
-    double cx, cy;
-    hx_centre_at(c->axis, c->axis_count, (double)(c->z0 + z), &cx, &cy);
     float gz = 0.5f * ((float)z - 0.5f);
     if (gz < 0.0f)
         gz = 0.0f;
@@ -620,7 +636,6 @@ static void half_tensor_upsample_job(void *arg, size_t idx) {
     int iz0 = (int)gz, iz1 = iz0 + (iz0 + 1 < hZ);
     float fz = gz - iz0;
     for (int y = 0; y < Y; y++) {
-        double ry = (double)(c->y0 + y) - cy;
         float gy = 0.5f * ((float)y - 0.5f);
         if (gy < 0.0f)
             gy = 0.0f;
@@ -656,15 +671,83 @@ static void half_tensor_upsample_job(void *arg, size_t idx) {
                 fz * fy * (1.0f - fx),
                 fz * fy * fx,
             };
+            float sw = 0;
+            for (int k = 0; k < 8; k++)
+                sw += wts[k] * c->hs[ids[k]];
+            size_t i = (size_t)z * plane + (size_t)y * X + x;
+            float v = 0.72f * c->s_sm[i] + 0.28f * sw;
+            c->s_crest[i] = v;
+            if (!(v < c->s_min) && z >= c->zlo && z < c->zhi && y >= c->ylo && y < c->yhi &&
+                x >= c->xlo && x < c->xhi)
+                for (int k = 0; k < 8; k++)
+                    __atomic_store_n(&c->want[ids[k]], 1, __ATOMIC_RELAXED);
+        }
+    }
+}
+
+static void half_tensor_upsample_job(void *arg, size_t idx) {
+    HalfTensorCtx *c = arg;
+    int z = (int)idx, Y = c->Y, X = c->X, hZ = c->hZ, hY = c->hY, hX = c->hX;
+    size_t plane = (size_t)Y * X;
+    size_t hplane = (size_t)hY * hX;
+    double cx, cy;
+    hx_centre_at(c->axis, c->axis_count, (double)(c->z0 + z), &cx, &cy);
+    float gz = 0.5f * ((float)z - 0.5f);
+    if (gz < 0.0f)
+        gz = 0.0f;
+    else if (gz > hZ - 1.0001f)
+        gz = hZ - 1.0001f;
+    int iz0 = (int)gz, iz1 = iz0 + (iz0 + 1 < hZ);
+    float fz = gz - iz0;
+    for (int y = 0; y < Y; y++) {
+        double ry = (double)(c->y0 + y) - cy;
+        float gy = 0.5f * ((float)y - 0.5f);
+        if (gy < 0.0f)
+            gy = 0.0f;
+        else if (gy > hY - 1.0001f)
+            gy = hY - 1.0001f;
+        int iy0 = (int)gy, iy1 = iy0 + (iy0 + 1 < hY);
+        float fy = gy - iy0;
+        if (z < c->zlo || z >= c->zhi || y < c->ylo || y >= c->yhi)
+            continue;
+        for (int x = c->xlo; x < c->xhi; x++) {
+            if (c->s_crest[(size_t)z * plane + (size_t)y * X + x] < c->s_min)
+                continue;
+            float gx = 0.5f * ((float)x - 0.5f);
+            if (gx < 0.0f)
+                gx = 0.0f;
+            else if (gx > hX - 1.0001f)
+                gx = hX - 1.0001f;
+            int ix0 = (int)gx, ix1 = ix0 + (ix0 + 1 < hX);
+            float fx = gx - ix0;
+            size_t ids[8] = {
+                (size_t)iz0 * hplane + (size_t)iy0 * hX + ix0,
+                (size_t)iz0 * hplane + (size_t)iy0 * hX + ix1,
+                (size_t)iz0 * hplane + (size_t)iy1 * hX + ix0,
+                (size_t)iz0 * hplane + (size_t)iy1 * hX + ix1,
+                (size_t)iz1 * hplane + (size_t)iy0 * hX + ix0,
+                (size_t)iz1 * hplane + (size_t)iy0 * hX + ix1,
+                (size_t)iz1 * hplane + (size_t)iy1 * hX + ix0,
+                (size_t)iz1 * hplane + (size_t)iy1 * hX + ix1,
+            };
+            float wts[8] = {
+                (1.0f - fz) * (1.0f - fy) * (1.0f - fx),
+                (1.0f - fz) * (1.0f - fy) * fx,
+                (1.0f - fz) * fy * (1.0f - fx),
+                (1.0f - fz) * fy * fx,
+                fz * (1.0f - fy) * (1.0f - fx),
+                fz * (1.0f - fy) * fx,
+                fz * fy * (1.0f - fx),
+                fz * fy * fx,
+            };
             float rnx = c->hnx[ids[0]], rny = c->hny[ids[0]], rnz = c->hnz[ids[0]];
-            float sx = 0, sy = 0, sz = 0, sw = 0;
+            float sx = 0, sy = 0, sz = 0;
             for (int k = 0; k < 8; k++) {
                 float knx = c->hnx[ids[k]], kny = c->hny[ids[k]], knz = c->hnz[ids[k]];
                 float sgn = (knx * rnx + kny * rny + knz * rnz) < 0.0f ? -1.0f : 1.0f;
                 sx += wts[k] * sgn * knx;
                 sy += wts[k] * sgn * kny;
                 sz += wts[k] * sgn * knz;
-                sw += wts[k] * c->hs[ids[k]];
             }
             float l = sqrtf(sx * sx + sy * sy + sz * sz) + 1e-6f;
             sx /= l;
@@ -680,7 +763,6 @@ static void half_tensor_upsample_job(void *arg, size_t idx) {
             c->nx[i] = sx;
             c->ny[i] = sy;
             c->nz[i] = sz;
-            c->s_crest[i] = 0.72f * c->s_sm[i] + 0.28f * sw;
         }
     }
 }
@@ -834,6 +916,115 @@ static int sedge_cmp(const void *a, const void *b) {
     if (x->a != y->a)
         return x->a < y->a ? -1 : 1;
     return (x->b > y->b) - (x->b < y->b);
+}
+
+typedef struct {
+    const CrestPt *tpts;
+    BinEntry *entries;
+    const int64_t *start;
+    Surfel **made;
+    int64_t *made_count;
+    int cells, runs, min_cell_pts;
+    double min_layer_gap;
+    const int64_t *box;
+    const HxAxisKnot *axis;
+    int64_t axis_count;
+} CellCtx;
+
+static void cell_run_job(void *arg, size_t run) {
+    CellCtx *c = arg;
+    const CrestPt *tpts = c->tpts;
+    BinEntry *entries = c->entries;
+    int min_cell_pts = c->min_cell_pts;
+    double min_layer_gap = c->min_layer_gap;
+    const int64_t *box = c->box;
+    const HxAxisKnot *axis = c->axis;
+    int64_t axis_count = c->axis_count, nsurf = 0, surf_cap = 0;
+    Surfel *surfels = NULL;
+    int64_t first = c->start[(int64_t)c->cells * (int64_t)run / c->runs],
+            last = c->start[(int64_t)c->cells * ((int64_t)run + 1) / c->runs];
+    for (int64_t a = first; a < last;) {
+        int64_t b = a;
+        while (b < last && entries[b].cell == entries[a].cell)
+            b++;
+        double mx = 0, my = 0, mz = 0;
+        const CrestPt *ref = &tpts[entries[a].idx];
+        for (int64_t i = a; i < b; i++) {
+            const CrestPt *p = &tpts[entries[i].idx];
+            double sgn = (p->nx * ref->nx + p->ny * ref->ny + p->nz * ref->nz) < 0 ? -1.0 : 1.0;
+            mx += sgn * p->nx;
+            my += sgn * p->ny;
+            mz += sgn * p->nz;
+        }
+        double ml = sqrt(mx * mx + my * my + mz * mz) + 1e-9;
+        mx /= ml;
+        my /= ml;
+        mz /= ml;
+        for (int64_t i = a; i < b; i++) {
+            const CrestPt *p = &tpts[entries[i].idx];
+            entries[i].depth = (float)(p->x * mx + p->y * my + p->z * mz);
+        }
+        qsort(entries + a, (size_t)(b - a), sizeof(*entries), bin_depth_cmp);
+        for (int64_t c0 = a; c0 < b;) {
+            int64_t c1 = c0 + 1;
+            while (c1 < b && entries[c1].depth - entries[c1 - 1].depth <= (float)min_layer_gap)
+                c1++;
+            if (c1 - c0 >= min_cell_pts) {
+                double sx = 0, sy = 0, sz = 0, snx = 0, sny = 0, snz = 0, ssc = 0, scw = 0, ssw = 0,
+                       ssp = 0;
+                double wtot = 0;
+                for (int64_t k = c0; k < c1; k++) {
+                    const CrestPt *p = &tpts[entries[k].idx];
+                    double w = p->score;
+                    double sgn = (p->nx * mx + p->ny * my + p->nz * mz) < 0 ? -1.0 : 1.0;
+                    sx += w * p->x;
+                    sy += w * p->y;
+                    sz += w * p->z;
+                    snx += w * sgn * p->nx;
+                    sny += w * sgn * p->ny;
+                    snz += w * sgn * p->nz;
+                    ssc += p->score;
+                    scw += w * p->cos_w;
+                    ssw += w * p->sin_w;
+                    ssp += w * p->spacing;
+                    wtot += w;
+                }
+                double nl = sqrt(snx * snx + sny * sny + snz * snz) + 1e-9;
+                double gx = box[4] + sx / wtot, gy = box[2] + sy / wtot, gz = box[0] + sz / wtot;
+                double ax_x, ax_y;
+                hx_centre_at(axis, axis_count, gz, &ax_x, &ax_y);
+                double nx0 = snx / nl, ny0 = sny / nl, nz0 = snz / nl;
+                if (nx0 * (gx - ax_x) + ny0 * (gy - ax_y) < 0.0) {
+                    nx0 = -nx0;
+                    ny0 = -ny0;
+                    nz0 = -nz0;
+                }
+                if (nsurf == surf_cap) {
+                    surf_cap = surf_cap ? 2 * surf_cap : 256;
+                    surfels = realloc(surfels, (size_t)surf_cap * sizeof(*surfels));
+                }
+                surfels[nsurf++] = (Surfel){.x = (float)gx,
+                    .y = (float)gy,
+                    .z = (float)gz,
+                    .nx = (float)nx0,
+                    .ny = (float)ny0,
+                    .nz = (float)nz0,
+                    .score = (float)(ssc / (c1 - c0)),
+                    .cos_w = (float)(scw / wtot),
+                    .sin_w = (float)(ssw / wtot),
+                    .spacing = (float)(ssp / wtot),
+                    .theta = (float)atan2(gy - ax_y, gx - ax_x),
+                    .cell = (int32_t)entries[a].cell,
+                    .count = (int32_t)(c1 - c0),
+                    .patch = -1,
+                    .winding = 0};
+            }
+            c0 = c1;
+        }
+        a = b;
+    }
+    c->made[run] = surfels;
+    c->made_count[run] = nsurf;
 }
 
 typedef struct {
@@ -3060,8 +3251,15 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
                 blur3d(hctx.hs, hctx.hs, htmp, hZ, hY, hX, 0.90f);
                 for (int k = 0; k < 6; k++)
                     blur3d(hctx.hj[k], hctx.hj[k], htmp, hZ, hY, hX, 2.5f);
+                hctx.want = calloc(hvox, 1);
+                hctx.s_min = (float)s_min;
+                hctx.zlo = za - pz0, hctx.zhi = zb - pz0;
+                hctx.ylo = ya - py0, hctx.yhi = yb - py0;
+                hctx.xlo = xa - px0, hctx.xhi = xb - px0;
+                each_block((size_t)tZ, &hctx, half_tensor_value_job);
                 each_block((size_t)hZ, &hctx, half_tensor_eig_job);
                 each_block((size_t)tZ, &hctx, half_tensor_upsample_job);
+                free(hctx.want);
                 free(htmp);
                 for (int k = 0; k < 6; k++)
                     free(hctx.hj[k]);
@@ -3125,91 +3323,39 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
                         entries[i] =
                             (BinEntry){((int64_t)cz * GY + cy) * GX + cx, (int32_t)i, 0.0f};
                     }
-                    qsort(entries, (size_t)tile_crest, sizeof(*entries), bin_cell_cmp);
-                    for (int64_t a = 0; a < tile_crest;) {
-                        int64_t b = a;
-                        while (b < tile_crest && entries[b].cell == entries[a].cell)
-                            b++;
-                        double mx = 0, my = 0, mz = 0;
-                        const CrestPt *ref = &tpts[entries[a].idx];
-                        for (int64_t i = a; i < b; i++) {
-                            const CrestPt *p = &tpts[entries[i].idx];
-                            double sgn = (p->nx * ref->nx + p->ny * ref->ny + p->nz * ref->nz) < 0
-                                ? -1.0
-                                : 1.0;
-                            mx += sgn * p->nx;
-                            my += sgn * p->ny;
-                            mz += sgn * p->nz;
-                        }
-                        double ml = sqrt(mx * mx + my * my + mz * mz) + 1e-9;
-                        mx /= ml;
-                        my /= ml;
-                        mz /= ml;
-                        for (int64_t i = a; i < b; i++) {
-                            const CrestPt *p = &tpts[entries[i].idx];
-                            entries[i].depth = (float)(p->x * mx + p->y * my + p->z * mz);
-                        }
-                        qsort(entries + a, (size_t)(b - a), sizeof(*entries), bin_depth_cmp);
-                        for (int64_t c0 = a; c0 < b;) {
-                            int64_t c1 = c0 + 1;
-                            while (c1 < b &&
-                                entries[c1].depth - entries[c1 - 1].depth <= (float)min_layer_gap)
-                                c1++;
-                            if (c1 - c0 >= min_cell_pts) {
-                                double sx = 0, sy = 0, sz = 0, snx = 0, sny = 0, snz = 0, ssc = 0,
-                                       scw = 0, ssw = 0, ssp = 0;
-                                double wtot = 0;
-                                for (int64_t k = c0; k < c1; k++) {
-                                    const CrestPt *p = &tpts[entries[k].idx];
-                                    double w = p->score;
-                                    double sgn =
-                                        (p->nx * mx + p->ny * my + p->nz * mz) < 0 ? -1.0 : 1.0;
-                                    sx += w * p->x;
-                                    sy += w * p->y;
-                                    sz += w * p->z;
-                                    snx += w * sgn * p->nx;
-                                    sny += w * sgn * p->ny;
-                                    snz += w * sgn * p->nz;
-                                    ssc += p->score;
-                                    scw += w * p->cos_w;
-                                    ssw += w * p->sin_w;
-                                    ssp += w * p->spacing;
-                                    wtot += w;
-                                }
-                                double nl = sqrt(snx * snx + sny * sny + snz * snz) + 1e-9;
-                                double gx = box[4] + sx / wtot, gy = box[2] + sy / wtot,
-                                       gz = box[0] + sz / wtot;
-                                double ax_x, ax_y;
-                                hx_centre_at(axis, axis_count, gz, &ax_x, &ax_y);
-                                double nx0 = snx / nl, ny0 = sny / nl, nz0 = snz / nl;
-                                if (nx0 * (gx - ax_x) + ny0 * (gy - ax_y) < 0.0) {
-                                    nx0 = -nx0;
-                                    ny0 = -ny0;
-                                    nz0 = -nz0;
-                                }
-                                if (nsurf == surf_cap) {
-                                    surf_cap *= 2;
-                                    surfels = realloc(surfels, (size_t)surf_cap * sizeof(*surfels));
-                                }
-                                surfels[nsurf++] = (Surfel){.x = (float)gx,
-                                    .y = (float)gy,
-                                    .z = (float)gz,
-                                    .nx = (float)nx0,
-                                    .ny = (float)ny0,
-                                    .nz = (float)nz0,
-                                    .score = (float)(ssc / (c1 - c0)),
-                                    .cos_w = (float)(scw / wtot),
-                                    .sin_w = (float)(ssw / wtot),
-                                    .spacing = (float)(ssp / wtot),
-                                    .theta = (float)atan2(gy - ax_y, gx - ax_x),
-                                    .cell = (int32_t)entries[a].cell,
-                                    .count = (int32_t)(c1 - c0),
-                                    .patch = -1,
-                                    .winding = 0};
+                    {
+                        int nz = cz_hi - cz_lo + 1, ny = cy_hi - cy_lo + 1, nx = cx_hi - cx_lo + 1,
+                            cells = nz * ny * nx, runs = 256;
+                        int64_t *start = calloc((size_t)cells + 2, sizeof(*start));
+                        BinEntry *sorted = malloc((size_t)tile_crest * sizeof(*sorted));
+#define HX_SLOT(e)                                                                                 \
+    (((int)((e) / ((int64_t)GY * GX)) - cz_lo) * ny * nx + ((int)((e) / GX % GY) - cy_lo) * nx +   \
+        (int)((e) % GX) - cx_lo)
+                        for (int64_t i = 0; i < tile_crest; i++)
+                            start[HX_SLOT(entries[i].cell) + 2]++;
+                        for (int k = 0; k < cells; k++)
+                            start[k + 2] += start[k + 1];
+                        for (int64_t i = 0; i < tile_crest; i++)
+                            sorted[start[HX_SLOT(entries[i].cell) + 1]++] = entries[i];
+                        free(entries);
+                        entries = sorted;
+                        Surfel *made[256];
+                        int64_t made_count[256];
+                        CellCtx cell = {tpts, entries, start, made, made_count, cells, runs,
+                            min_cell_pts, min_layer_gap, box, axis, axis_count};
+                        each_block((size_t)runs, &cell, cell_run_job);
+                        for (int k = 0; k < runs; k++) {
+                            while (nsurf + made_count[k] > surf_cap) {
+                                surf_cap *= 2;
+                                surfels = realloc(surfels, (size_t)surf_cap * sizeof(*surfels));
                             }
-                            c0 = c1;
+                            if (made_count[k])
+                                memcpy(surfels + nsurf, made[k],
+                                    (size_t)made_count[k] * sizeof(*surfels));
+                            nsurf += made_count[k];
+                            free(made[k]);
                         }
-                        a = b;
+                        free(start);
                     }
                     free(entries);
                     free(tpts);
@@ -3305,7 +3451,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         each_block((size_t)GZ, &dej, direct_edge_worker);
     pthread_mutex_destroy(&dej.mu);
     if (nedges)
-        qsort(edges, (size_t)nedges, sizeof(*edges), sedge_cmp);
+        hx_psort(edges, (size_t)nedges, sizeof(*edges), sedge_cmp);
 
     int64_t *adj_off = calloc((size_t)nsurf + 1, sizeof(int64_t));
     for (int64_t e = 0; e < nedges; e++) {
@@ -3435,7 +3581,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         ray_dists[i] = rays[i].dist;
     float med_gap = 12.0f;
     if (rdist_cnt > 10) {
-        qsort(ray_dists, (size_t)rdist_cnt, sizeof(float), float_cmp);
+        hx_psort(ray_dists, (size_t)rdist_cnt, sizeof(float), float_cmp);
         med_gap = ray_dists[rdist_cnt / 2];
     }
     free(ray_dists);
@@ -3505,7 +3651,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
             }
     }
 
-    qsort(rays, (size_t)rcnt, sizeof(*rays), ray_obs_cmp);
+    hx_psort(rays, (size_t)rcnt, sizeof(*rays), ray_obs_cmp);
     int64_t ray_pairs = 0;
     for (int64_t a = 0; a < rcnt;) {
         int64_t b = a;
@@ -3578,7 +3724,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
     }
     int32_t nsolve = npatches + anchor.grounds;
 
-    qsort(mpairs, (size_t)mcnt, sizeof(*mpairs), pair_i32_cmp);
+    hx_psort(mpairs, (size_t)mcnt, sizeof(*mpairs), pair_i32_cmp);
     int64_t umcnt = 0;
     for (int64_t a = 0; a < mcnt;) {
         int64_t b = a;
@@ -3598,7 +3744,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         mutex_to[i] = mpairs[i].b;
     free(mpairs);
 
-    qsort(terms, (size_t)tcnt, sizeof(*terms), pterm_cmp);
+    hx_psort(terms, (size_t)tcnt, sizeof(*terms), pterm_cmp);
     int64_t mterms = 0;
     for (int64_t i = 0; i < tcnt; i++) {
         if (mterms && pterm_cmp(&terms[mterms - 1], &terms[i]) == 0) {
@@ -3743,7 +3889,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
             continue;
         mcands[ncand++] = (MergeCand){tp[i], tq[i], terms[i].kind, terms[i].up};
     }
-    qsort(mcands, (size_t)ncand, sizeof(*mcands), merge_cand_cmp);
+    hx_psort(mcands, (size_t)ncand, sizeof(*mcands), merge_cand_cmp);
 
     int32_t *wuf = malloc((size_t)(npatches ? npatches : 1) * sizeof(int32_t));
     for (int32_t i = 0; i < npatches; i++)
@@ -3850,7 +3996,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         stage_done(st_stage == 0 ? "stitch_rays_1" : "stitch_rays_2");
         free(patch_root);
         free(patch_wc);
-        qsort(slinks, (size_t)slcnt, sizeof(*slinks), stitch_link_cmp);
+        hx_psort(slinks, (size_t)slcnt, sizeof(*slinks), stitch_link_cmp);
         int64_t gcap = slcnt / 2 + 1024, gcnt = 0;
         StitchGroup *groups = malloc((size_t)gcap * sizeof(*groups));
         for (int64_t a = 0; a < slcnt;) {
@@ -3875,7 +4021,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
             }
             a = b;
         }
-        qsort(groups, (size_t)gcnt, sizeof(*groups), stitch_group_cmp);
+        hx_psort(groups, (size_t)gcnt, sizeof(*groups), stitch_group_cmp);
         for (int64_t gi = 0; gi < gcnt; gi++) {
             int32_t ra = uf_find(uf, groups[gi].ca);
             int32_t rb = uf_find(uf, groups[gi].cb);
@@ -3947,7 +4093,7 @@ int hx_trace_run(int argc, char **argv, const HxSurfaceSource *source) {
         if (k >= 0)
             pspecs[k].members[pspecs[k].count++] = (int32_t)i;
     }
-    qsort(pspecs, (size_t)kept_pieces, sizeof(*pspecs), piece_spec_cmp);
+    hx_psort(pspecs, (size_t)kept_pieces, sizeof(*pspecs), piece_spec_cmp);
     printf("trace: %lld merges (%lld mutex-blocked) -> %d pieces >= %d surfels (%.2fs)\n",
         (long long)merges_ok, (long long)mutex_blocked, kept_pieces, min_nodes, clock_sec() - t0);
     fflush(stdout);

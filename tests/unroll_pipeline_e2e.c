@@ -219,8 +219,9 @@ int main(int argc, char **argv) {
     }
     mkdirs(at("unroll/winding/threads_apple"));
     mkdirs(at("unroll/winding/threads_cuda"));
-    const char *sources[] = {"level_solver.c", "sheet_flattening.c", "scroll_axis.c"};
-    for (int i = 0; i < 3; i++) {
+    const char *sources[] = {"level_solver.c", "level_turns.h", "level_turns_engine.h",
+        "sheet_flattening.c", "scroll_axis.c"};
+    for (int i = 0; i < 5; i++) {
         text(at(fmt(&memory, "unroll/winding/%s", sources[i])), "");
     }
     text(at("base.h"), "");
