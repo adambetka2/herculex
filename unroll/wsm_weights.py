@@ -54,7 +54,14 @@ def _clean_key(k):
 def extract_wsm_state(src):
     import torch
 
-    ck = torch.load(src, map_location="cpu", weights_only=False)
+    path = os.fspath(src)
+    try:
+        ck = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    except RuntimeError as exc:
+        msg = str(exc)
+        if "mmap can only be used" not in msg and "_use_new_zipfile_serialization" not in msg:
+            raise
+        ck = torch.load(path, map_location="cpu", weights_only=True, mmap=False)
     if isinstance(ck, dict) and ("model" in ck or "ema" in ck):
         merged = {}
         for part in ("model", "ema"):
